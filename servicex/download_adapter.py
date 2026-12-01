@@ -41,7 +41,12 @@ import asyncio
 import httpx
 
 from servicex.models import ResultFile, TransformStatus
-from servicex.servicex_adapter import ServiceXAdapter, _timeout
+from servicex.servicex_adapter import (
+    ServiceXAdapter,
+    SharedAsyncTransport,
+    _timeout,
+    api_client,
+)
 
 # Maximum five simultaneous streams per individual file download
 _transferconfig = TransferConfig(max_concurrency=5)
@@ -49,6 +54,8 @@ _transferconfig = TransferConfig(max_concurrency=5)
 _file_transfer_sem = asyncio.Semaphore(10)
 # Maximum five buckets being queried at once
 _bucket_list_sem = asyncio.Semaphore(5)
+# Time allowed between chunks of a file download (not for the whole file)
+_download_timeout = httpx.Timeout(10, read=300)
 
 
 def init_download_concurrency(concurrency: int = 10):
@@ -235,12 +242,18 @@ class MinioAdapter(DownloadAdapter):
 class HTTPDownloadAdapter(DownloadAdapter):
     # Ask the server what URL to download from
 
+    _transport = SharedAsyncTransport(
+        httpx.Limits(max_connections=None, max_keepalive_connections=10)
+    )
+
     def __init__(
         self,
         servicex: ServiceXAdapter,
         bucket: str,
     ):
-        self.session = httpx.AsyncClient(timeout=_timeout)
+        self.session = httpx.AsyncClient(
+            timeout=_download_timeout, transport=self._transport
+        )
 
         self.servicex = servicex
         self.bucket = bucket
@@ -339,11 +352,12 @@ class HTTPDownloadAdapter(DownloadAdapter):
             if key not in self.urlcache:
                 to_lookup.append(key)
         if to_lookup:
-            download_info = await self.session.post(
-                f"{self.servicex.url}/servicex/transformation/file-urls",
-                json={"request_id": self.bucket, "file_list": to_lookup},
-                headers=await self.servicex._get_authorization(),
-            )
+            async with api_client(timeout=_timeout) as client:
+                download_info = await client.post(
+                    f"{self.servicex.url}/servicex/transformation/file-urls",
+                    json={"request_id": self.bucket, "file_list": to_lookup},
+                    headers=await self.servicex._get_authorization(),
+                )
             self.urlcache |= {
                 key: URLAccessInfo(url=val[0], headers=val[1], expiration=val[2])
                 for key, val in download_info.json()["uris"].items()
