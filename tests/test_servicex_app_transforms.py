@@ -63,7 +63,7 @@ class TestAddRequestIdFilter:
             self.EXAMPLE_URL, "abc-123", log_level=LogLevel.info
         )
         assert "_a=" in result
-        assert "requestId" in result
+        assert "request_id" in result
 
     def test_preserves_time_range(self):
         result = create_kibana_link_parameters(
