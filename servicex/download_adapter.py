@@ -291,10 +291,23 @@ class HTTPDownloadAdapter(DownloadAdapter):
             if expected_size is not None:
                 remotesize = expected_size
             else:
+                # can we get this with HEAD?
                 info = await self.session.head(
                     download_info.url, headers=download_info.headers
                 )
-                remotesize = info.headers.get("Content-Length")
+                if info.status_code == 200:
+                    remotesize = info.headers.get("Content-Length")
+                else:
+                    # can we get this with a partial range GET? (Works for S3)
+                    info = await self.session.get(
+                        download_info.url,
+                        headers=download_info.headers | {"Range": "bytes=0-0"},
+                    )
+                    remotesize = (
+                        info.headers.get("Content-Range").removeprefix("bytes 0-0/")
+                        if info.status_code == 206
+                        else None
+                    )
                 if remotesize is not None:
                     remotesize = int(remotesize)
             if path.exists() and remotesize is not None:
