@@ -295,19 +295,12 @@ class HTTPDownloadAdapter(DownloadAdapter):
                 info = await self.session.head(
                     download_info.url, headers=download_info.headers
                 )
-                if info.status_code == 200:
-                    remotesize = info.headers.get("Content-Length")
-                else:
-                    # can we get this with a partial range GET? (Works for S3)
-                    info = await self.session.get(
-                        download_info.url,
-                        headers=download_info.headers | {"Range": "bytes=0-0"},
-                    )
-                    remotesize = (
-                        info.headers.get("Content-Range").removeprefix("bytes 0-0/")
-                        if info.status_code == 206
-                        else None
-                    )
+                remotesize = (
+                    info.headers.get("Content-Length")
+                    if info.status_code == 200
+                    else None
+                )
+                # if not, we'll just check things with the GET later
                 if remotesize is not None:
                     remotesize = int(remotesize)
             if path.exists() and remotesize is not None:
@@ -328,6 +321,10 @@ class HTTPDownloadAdapter(DownloadAdapter):
                 with open(path, "wb") as outfile:
                     async for chunk in response.aiter_bytes():
                         outfile.write(chunk)
+            if remotesize is None:
+                # we can use the GET Content-Length if available
+                remotesize = response.headers.get("Content-Length")
+                remotesize = int(remotesize) if remotesize is not None else None
             if remotesize is not None:
                 localsize = path.stat().st_size
                 if localsize != remotesize:
