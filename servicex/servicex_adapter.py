@@ -25,13 +25,16 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+import asyncio
 import os
 import time
 import datetime
+import weakref
 from rich import get_console
 from typing import Optional, Dict, List
 from dataclasses import dataclass
 
+import httpx
 from httpx import AsyncClient, Response, Timeout
 from json import JSONDecodeError
 from httpx_retries import RetryTransport, Retry
@@ -72,7 +75,70 @@ async def _extract_message(r: Response):
     return error_message
 
 
-_timeout = Timeout(10, read=300)
+_timeout = Timeout(10, read=300, pool=None)
+_default_timeout = Timeout(5, pool=None)
+
+_API_MAX_CONNECTIONS = 20
+
+
+class SharedAsyncTransport(httpx.AsyncBaseTransport):
+    """
+    A connection pool that every client using this transport shares, one pool per
+    event loop.
+
+    Each new httpx client builds its own pool and SSL context. When a request has
+    many samples, each polling ServiceX on its own client, the open sockets and
+    certificate files grow with the number of samples until the process runs out
+    of file descriptors. Sharing one pool caps the sockets at the pool's limits.
+
+    A pool can only be used on the event loop it was created in, so each loop gets
+    its own. Closing a client that uses this transport leaves the shared pool open.
+    """
+
+    def __init__(self, limits: httpx.Limits):
+        self._limits = limits
+        self._pools: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, httpx.AsyncHTTPTransport
+        ] = weakref.WeakKeyDictionary()
+
+    def _pool(self) -> httpx.AsyncHTTPTransport:
+        loop = asyncio.get_running_loop()
+        pool = self._pools.get(loop)
+        if pool is None:
+            # Drop the pools of loops that have finished (each asyncio.run call has
+            # its own loop) so their idle sockets are released.
+            for old_loop in [_ for _ in self._pools if _.is_closed()]:
+                del self._pools[old_loop]
+            pool = httpx.AsyncHTTPTransport(limits=self._limits)
+            self._pools[loop] = pool
+        return pool
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return await self._pool().handle_async_request(request)
+
+    async def aclose(self) -> None:
+        # Other clients are still using the pool.
+        pass
+
+
+_api_transport = SharedAsyncTransport(
+    httpx.Limits(
+        max_connections=_API_MAX_CONNECTIONS,
+        max_keepalive_connections=_API_MAX_CONNECTIONS,
+    )
+)
+
+
+def api_client(
+    retry: Optional[Retry] = None, timeout: Timeout = _default_timeout
+) -> AsyncClient:
+    """A client for calls to the ServiceX API, using the shared connection pool."""
+    transport: httpx.AsyncBaseTransport = (
+        _api_transport
+        if retry is None
+        else RetryTransport(transport=_api_transport, retry=retry)
+    )
+    return AsyncClient(transport=transport, timeout=timeout)
 
 
 class ServiceXAdapter:
@@ -90,7 +156,7 @@ class ServiceXAdapter:
         headers = {"Authorization": f"Bearer {self.refresh_token}"}
         retry_options = Retry(total=3, backoff_factor=10, allowed_methods=["POST"])
 
-        async with AsyncClient(transport=RetryTransport(retry=retry_options)) as client:
+        async with api_client(retry_options) as client:
             r = await client.post(url, headers=headers, json=None)
             if r.status_code == 200:
                 o = r.json()
@@ -105,7 +171,7 @@ class ServiceXAdapter:
         headers = {"Authorization": f"Bearer {bearer_token}"}
         retry_options = Retry(total=3, backoff_factor=10, allowed_methods=["GET"])
 
-        async with AsyncClient(transport=RetryTransport(retry=retry_options)) as client:
+        async with api_client(retry_options) as client:
             r = await client.get(url, headers=headers)
             if r.status_code == 200:
                 o = r.json()
@@ -171,7 +237,7 @@ class ServiceXAdapter:
             return self._servicex_info
 
         retry_options = Retry(total=3, backoff_factor=10)
-        async with AsyncClient(transport=RetryTransport(retry=retry_options)) as client:
+        async with api_client(retry_options) as client:
             r = await client.get(url=f"{self.url}/servicex")
             if r.status_code in (401, 403):
                 raise AuthorizationError(
@@ -209,7 +275,7 @@ class ServiceXAdapter:
     async def get_transforms(self) -> List[TransformStatus]:
         headers = await self._get_authorization()
         retry_options = Retry(total=3, backoff_factor=10)
-        async with AsyncClient(transport=RetryTransport(retry=retry_options)) as client:
+        async with api_client(retry_options) as client:
             r = await client.get(
                 url=f"{self.url}/servicex/transformation", headers=headers
             )
@@ -250,7 +316,7 @@ class ServiceXAdapter:
             else:
                 # Call info endpoint directly without authorization headers
                 # to avoid issues with BEARER_TOKEN_FILE containing expired tokens
-                async with AsyncClient() as client:
+                async with api_client() as client:
                     r = await client.get(url=f"{self.url}/servicex")
                     if r.status_code != 200:
                         return False
@@ -266,7 +332,7 @@ class ServiceXAdapter:
         if show_deleted:
             params["show-deleted"] = True
 
-        async with AsyncClient() as session:
+        async with api_client() as session:
             r = await session.get(
                 headers=headers, url=f"{self.url}/servicex/datasets", params=params
             )
@@ -287,7 +353,7 @@ class ServiceXAdapter:
         headers = await self._get_authorization()
         path_template = "/servicex/datasets/{dataset_id}"
         url = self.url + path_template.format(dataset_id=dataset_id)
-        async with AsyncClient() as session:
+        async with api_client() as session:
             r = await session.get(headers=headers, url=url)
             if r.status_code == 403:
                 raise AuthorizationError(
@@ -308,7 +374,7 @@ class ServiceXAdapter:
         path_template = "/servicex/datasets/{dataset_id}"
         url = self.url + path_template.format(dataset_id=dataset_id)
 
-        async with AsyncClient() as session:
+        async with api_client() as session:
             r = await session.delete(headers=headers, url=url)
             if r.status_code == 403:
                 raise AuthorizationError(
@@ -327,7 +393,7 @@ class ServiceXAdapter:
         path_template = f"/servicex/transformation/{transform_id}"
         url = self.url + path_template.format(transform_id=transform_id)
 
-        async with AsyncClient() as session:
+        async with api_client() as session:
             r = await session.delete(headers=headers, url=url)
             if r.status_code == 403:
                 raise AuthorizationError(
@@ -355,9 +421,7 @@ class ServiceXAdapter:
             params["later_than"] = later_than.isoformat()
 
         retry_options = Retry(total=3, backoff_factor=10)
-        async with AsyncClient(
-            transport=RetryTransport(retry=retry_options), timeout=_timeout
-        ) as session:
+        async with api_client(retry_options, timeout=_timeout) as session:
             r = await session.get(headers=headers, url=url, params=params)
             if r.status_code in [401, 403]:
                 raise AuthorizationError(
@@ -391,7 +455,7 @@ class ServiceXAdapter:
 
         url = self.url + path_template.format(transform_id=transform_id)
 
-        async with AsyncClient() as session:
+        async with api_client() as session:
             capabilities = await self.get_servicex_capabilities()
             if "cancel_transform_post_method" in capabilities:
                 r = await session.post(headers=headers, url=url)
@@ -415,9 +479,7 @@ class ServiceXAdapter:
         submit_json = transform_request.model_dump(by_alias=True, exclude_none=True)
         submit_json["client-version"] = __version__
 
-        async with AsyncClient(
-            transport=RetryTransport(retry=retry_options), timeout=_timeout
-        ) as client:
+        async with api_client(retry_options, timeout=_timeout) as client:
             r = await client.post(
                 url=f"{self.url}/servicex/transformation",
                 headers=headers,
@@ -449,7 +511,7 @@ class ServiceXAdapter:
     async def get_transform_status(self, request_id: str) -> TransformStatus:
         headers = await self._get_authorization()
         retry_options = Retry(total=5, backoff_factor=3)
-        async with AsyncClient(transport=RetryTransport(retry=retry_options)) as client:
+        async with api_client(retry_options) as client:
             try:
                 async for attempt in AsyncRetrying(
                     retry=retry_if_not_exception_type(ValueError),
