@@ -48,7 +48,7 @@ def adapter(httpserver) -> HTTPDownloadAdapter:
     return HTTPDownloadAdapter(mock_servicex, "bucket")
 
 
-def populate_bucket(request, httpserver):
+def populate_bucket(request, httpserver, methods=("GET", "HEAD")):
     httpserver.expect_request(
         "/servicex/transformation/bucket/results"
     ).respond_with_json(
@@ -68,7 +68,15 @@ def populate_bucket(request, httpserver):
         {"uris": {_: (httpserver.url_for("/") + f"files/{_}", {}, 0) for _ in request}}
     )
     for _ in request:
-        httpserver.expect_request(f"/files/{_}").respond_with_data(b"\x01" * 10)
+        for method in ("GET", "HEAD"):
+            if method in methods:
+                httpserver.expect_request(
+                    f"/files/{_}", method=method
+                ).respond_with_data(b"\x01" * 10)
+            else:
+                httpserver.expect_request(
+                    f"/files/{_}", method=method
+                ).respond_with_data(status=403)
 
 
 @pytest.mark.parametrize("content", ["test.txt"])
@@ -122,6 +130,17 @@ async def test_download_file_with_bad_expected_size(httpserver, content, tmp_pat
         )
     result = Path(tmp_path) / "text.txt"
     assert not result.exists()
+
+
+@pytest.mark.parametrize("content", ["test.txt"])
+@pytest.mark.asyncio
+async def test_download_file_with_head_not_allowed(httpserver, content, tmp_path):
+    populate_bucket([content], httpserver, methods=("GET",))
+    http_adapter = adapter(httpserver)
+    result = await http_adapter.download_file("test.txt", local_dir=tmp_path)
+    assert str(result).endswith("test.txt")
+    assert result.exists()
+    assert result.read_bytes() == (b"\x01" * 10)
 
 
 @pytest.mark.parametrize("content", ["t::est.txt"])
