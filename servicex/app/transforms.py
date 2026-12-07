@@ -199,7 +199,7 @@ def delete(
     """
     sx = ServiceXClient(backend=backend, config_path=config_path, cache_dir=cache_dir)
     for transform_id in transform_id_list:
-        asyncio.run(sx.delete_transform(transform_id))
+        sx.delete_transform(transform_id)
         sx.delete_transform_from_cache(transform_id)
 
         print(f"Transform {transform_id} deleted")
