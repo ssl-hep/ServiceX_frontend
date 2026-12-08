@@ -291,10 +291,16 @@ class HTTPDownloadAdapter(DownloadAdapter):
             if expected_size is not None:
                 remotesize = expected_size
             else:
+                # can we get this with HEAD?
                 info = await self.session.head(
                     download_info.url, headers=download_info.headers
                 )
-                remotesize = info.headers.get("Content-Length")
+                remotesize = (
+                    info.headers.get("Content-Length")
+                    if info.status_code == 200
+                    else None
+                )
+                # if not, we'll just check things with the GET later
                 if remotesize is not None:
                     remotesize = int(remotesize)
             if path.exists() and remotesize is not None:
@@ -315,6 +321,10 @@ class HTTPDownloadAdapter(DownloadAdapter):
                 with open(path, "wb") as outfile:
                     async for chunk in response.aiter_bytes():
                         outfile.write(chunk)
+            if remotesize is None:
+                # we can use the GET Content-Length if available
+                remotesize = response.headers.get("Content-Length")
+                remotesize = int(remotesize) if remotesize is not None else None
             if remotesize is not None:
                 localsize = path.stat().st_size
                 if localsize != remotesize:
