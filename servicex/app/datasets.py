@@ -263,4 +263,6 @@ def logs(
         as_json=as_json,
         since=since,
         limit=limit,
+        level=level,
+        component=component,
     )

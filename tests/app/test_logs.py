@@ -107,7 +107,11 @@ def test_transform_logs_filters(script_runner, sx):
         "500",
     )
     assert result.returncode == 0, result.stderr
-    assert "No log records found" in result.stderr
+    assert (
+        "No log records found at WARNING level or above from component "
+        "'transformer_sidecar' since 2026-12-04T12:00:00Z "
+        "(use -l debug to see records of every level)"
+    ) in " ".join(result.stderr.split())
     sx.iter_transform_logs.assert_called_once_with(
         REQUEST_ID,
         level=LogLevel.warning,
@@ -246,6 +250,22 @@ def test_dataset_logs(script_runner, sx_datasets):
         per_page=100,
         limit=None,
     )
+
+
+def test_dataset_logs_empty_names_default_level(script_runner, sx_datasets):
+    sx_datasets.iter_dataset_logs.return_value = []
+    result = run(script_runner, "datasets", "logs", "42")
+    assert result.returncode == 0, result.stderr
+    message = " ".join(result.stderr.split())
+    assert "No log records found at ERROR level or above" in message
+    assert "use -l debug" in message
+
+
+def test_dataset_logs_empty_at_debug(script_runner, sx_datasets):
+    sx_datasets.iter_dataset_logs.return_value = []
+    result = run(script_runner, "datasets", "logs", "42", "-l", "debug")
+    assert result.returncode == 0, result.stderr
+    assert result.stderr.strip() == "No log records found"
 
 
 def test_dataset_logs_json(script_runner, sx_datasets):

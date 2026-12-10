@@ -109,6 +109,29 @@ def records_table(records: Iterable[LogRecord], title: str):
     return table
 
 
+def empty_result_message(
+    level: Optional[LogLevel] = None,
+    component: Optional[str] = None,
+    since: Optional[str] = None,
+) -> str:
+    """
+    The message shown when no record matches. It names the filters that were
+    applied, so that the default (records of ERROR and above) is not read as
+    "this has no logs".
+    """
+    narrowed = level is not None and level != LogLevel.debug
+    message = "No log records found"
+    if narrowed:
+        message += f" at {level.value} level or above"
+    if component:
+        message += f" from component '{component}'"
+    if since:
+        message += f" since {since}"
+    if narrowed:
+        message += " (use -l debug to see records of every level)"
+    return message
+
+
 def run_log_command(
     fetch: Callable[[Optional[str], Optional[int]], Iterable[LogRecord]],
     title: str,
@@ -119,12 +142,16 @@ def run_log_command(
     limit: Optional[int],
     is_done: Optional[Callable[[], bool]] = None,
     poll_interval: float = 5.0,
+    level: Optional[LogLevel] = None,
+    component: Optional[str] = None,
 ):
     """
     Fetch and print log records, turning API errors into a message and exit code 1.
 
     ``fetch(since, limit)`` returns the records newer than ``since``. With
     ``is_done`` set, keep polling for newer records until it returns True.
+    ``level`` and ``component`` are the filters ``fetch`` applies; they only word
+    the message shown when no record matches.
     """
     try:
         if is_done is None:
@@ -134,7 +161,7 @@ def run_log_command(
             elif records:
                 rich.print(records_table(records, title))
             else:
-                rich.print("No log records found", file=sys.stderr)
+                print(empty_result_message(level, component, since), file=sys.stderr)
             return
 
         shown = 0

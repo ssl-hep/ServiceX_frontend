@@ -333,4 +333,6 @@ def logs(
         limit=limit,
         is_done=is_done if follow else None,
         poll_interval=poll_interval,
+        level=level,
+        component=component,
     )
