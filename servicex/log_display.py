@@ -41,6 +41,7 @@ from servicex.models import LogRecord
 # How many of the most recent error records ``deliver()`` shows with an error
 ERROR_RECORDS_SHOWN = 5
 
+
 def format_timestamp(record: LogRecord) -> str:
     return record.timestamp.strftime("%Y-%m-%d %H:%M:%S")
 

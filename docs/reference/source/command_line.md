@@ -49,7 +49,7 @@ Cancels a running transform. Accepts the transform request ID as an argument.
 
 ### logs
 
-Shows the log records of a transform (the app, transformer and science container logs) as a table of time, level, component and message. 
+Shows the log records of a transform (the app, transformer and science container logs) as a table of time, level, component and message.
 
 ## cache
 

@@ -61,7 +61,9 @@ class AuthorizationError(Exception):
 class LogsNotSupportedError(RuntimeError):
     pass
 
+
 MAX_LOGS_PER_PAGE = 500
+
 
 @dataclass
 class ServiceXFile:
