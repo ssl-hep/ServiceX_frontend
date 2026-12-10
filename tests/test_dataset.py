@@ -249,16 +249,12 @@ async def test_transform_status_listener_cancelled(python_dataset):
     python_dataset.current_status = status
     python_dataset.retrieve_current_transform_status = AsyncMock(return_value=status)
     with pytest.raises(ServiceXException, match=r"Request .*was canceled"):
-        with patch(
-            "servicex.app.transforms.create_kibana_link_parameters"
-        ) as mock_link:
-            await python_dataset.transform_status_listener(
-                progress, progress_task, "mock_title", download_task, "mock_title"
-            )
-            mock_link.assert_called_once()
-            python_dataset.retrieve_current_transform_status.assert_awaited_once()
-            assert python_dataset.files_completed == 5
-            assert python_dataset.files_failed == 1
+        await python_dataset.transform_status_listener(
+            progress, progress_task, "mock_title", download_task, "mock_title"
+        )
+    python_dataset.retrieve_current_transform_status.assert_awaited_once()
+    assert python_dataset.files_completed == 5
+    assert python_dataset.files_failed == 1
 
 
 @pytest.mark.asyncio
@@ -285,16 +281,12 @@ async def test_transform_status_listener_bad_dataset(python_dataset):
     python_dataset.servicex = Mock()
     python_dataset.servicex.get_dataset = AsyncMock(return_value=bad_dataset)
     with pytest.raises(ServiceXException, match=r"dataset problem"):
-        with patch(
-            "servicex.app.transforms.create_kibana_link_parameters"
-        ) as mock_link:
-            await python_dataset.transform_status_listener(
-                progress, progress_task, "mock_title", download_task, "mock_title"
-            )
-            mock_link.assert_called_once()
-            python_dataset.retrieve_current_transform_status.assert_awaited_once()
-            assert python_dataset.files_completed == 0
-            assert python_dataset.files_failed == 0
+        await python_dataset.transform_status_listener(
+            progress, progress_task, "mock_title", download_task, "mock_title"
+        )
+    python_dataset.retrieve_current_transform_status.assert_awaited_once()
+    assert python_dataset.files_completed == 0
+    assert python_dataset.files_failed == 0
 
 
 @pytest.mark.asyncio
@@ -308,16 +300,12 @@ async def test_transform_status_listener_bad_dataset_bad_lookup(python_dataset):
     python_dataset.servicex = Mock()
     python_dataset.servicex.get_dataset = AsyncMock(side_effect=Exception)
     with pytest.raises(ServiceXException, match=r"Further information not available"):
-        with patch(
-            "servicex.app.transforms.create_kibana_link_parameters"
-        ) as mock_link:
-            await python_dataset.transform_status_listener(
-                progress, progress_task, "mock_title", download_task, "mock_title"
-            )
-            mock_link.assert_called_once()
-            python_dataset.retrieve_current_transform_status.assert_awaited_once()
-            assert python_dataset.files_completed == 0
-            assert python_dataset.files_failed == 0
+        await python_dataset.transform_status_listener(
+            progress, progress_task, "mock_title", download_task, "mock_title"
+        )
+    python_dataset.retrieve_current_transform_status.assert_awaited_once()
+    assert python_dataset.files_completed == 0
+    assert python_dataset.files_failed == 0
 
 
 @pytest.mark.asyncio
@@ -347,6 +335,7 @@ async def test_transform_status_listener_zero_files_no_log_url(python_dataset):
 
 @pytest.mark.asyncio
 async def test_transform_status_listener_zero_files_with_log_url(python_dataset):
+    """A server without the log API: no Kibana link is offered any more"""
     progress = Mock(spec=Progress)
     progress_task = Mock()
     download_task = Mock()
@@ -361,17 +350,18 @@ async def test_transform_status_listener_zero_files_with_log_url(python_dataset)
     )
     python_dataset.current_status = status
     python_dataset.retrieve_current_transform_status = AsyncMock(return_value=status)
+    python_dataset.servicex = AsyncMock()
+    python_dataset.servicex.supports_log_api = AsyncMock(return_value=False)
 
-    with patch("servicex.app.transforms.create_kibana_link_parameters") as mock_link:
-        with patch("servicex.query_core.logger") as mock_logger:
-            mock_link.return_value = "http://kibana.example.com/link"
-            await python_dataset.transform_status_listener(
-                progress, progress_task, "mock_title", download_task, "mock_title"
-            )
+    with patch("servicex.query_core.logger") as mock_logger:
+        await python_dataset.transform_status_listener(
+            progress, progress_task, "mock_title", download_task, "mock_title"
+        )
 
-            mock_link.assert_called_once()
-            mock_logger.warning.assert_called()
-
+    mock_logger.warning.assert_called_once()
+    logged = str(mock_logger.warning.call_args)
+    assert "example.com" not in logged
+    python_dataset.servicex.get_dataset_logs.assert_not_called()
     python_dataset.retrieve_current_transform_status.assert_awaited_once()
 
 
