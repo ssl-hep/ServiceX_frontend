@@ -27,7 +27,20 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 import logging
 import shutil
-from typing import Optional, List, TypeVar, Any, Mapping, Union, cast
+from datetime import datetime
+from typing import (
+    Optional,
+    List,
+    TypeVar,
+    Any,
+    Mapping,
+    Union,
+    cast,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterator,
+)
 from pathlib import Path
 
 from servicex.configuration import Configuration
@@ -36,6 +49,9 @@ from servicex.models import (
     TransformStatus,
     TransformedResults,
     CachedDataset,
+    LogLevel,
+    LogPage,
+    LogRecord,
 )
 from servicex.query_cache import QueryCache
 from servicex.servicex_adapter import ServiceXAdapter
@@ -55,6 +71,45 @@ import traceback
 
 T = TypeVar("T")
 logger = logging.getLogger(__name__)
+
+
+def _more_pages(log_page: LogPage, page: int) -> bool:
+    "Should a log iterator fetch the page after ``page``?"
+    return bool(log_page.has_next and log_page.logs and page < log_page.pages)
+
+
+async def _aiter_log_pages(
+    fetch: Callable[[int], Awaitable[LogPage]], limit: Optional[int]
+) -> AsyncIterator[LogRecord]:
+    count = 0
+    page = 1
+    while limit is None or count < limit:
+        log_page = await fetch(page)
+        for record in log_page.logs:
+            if limit is not None and count >= limit:
+                return
+            count += 1
+            yield record
+        if not _more_pages(log_page, page):
+            return
+        page += 1
+
+
+def _iter_log_pages(
+    fetch: Callable[[int], LogPage], limit: Optional[int]
+) -> Iterator[LogRecord]:
+    count = 0
+    page = 1
+    while limit is None or count < limit:
+        log_page = fetch(page)
+        for record in log_page.logs:
+            if limit is not None and count >= limit:
+                return
+            count += 1
+            yield record
+        if not _more_pages(log_page, page):
+            return
+        page += 1
 
 
 class ProgressBarFormat(str, Enum):
@@ -407,6 +462,156 @@ class ServiceXClient:
         return await self.servicex.get_transform_status(request_id=transform_id)
 
     get_transform_status = make_sync(get_transform_status_async)
+
+    async def supports_log_api_async(self) -> bool:
+        r"""
+        Does this ServiceX server provide logs through its REST API?
+        """
+        return await self.servicex.supports_log_api()
+
+    supports_log_api = make_sync(supports_log_api_async)
+
+    async def get_transform_logs_async(
+        self,
+        request_id: str,
+        level: Optional[Union[LogLevel, str]] = None,
+        component: Optional[str] = None,
+        since: Optional[Union[datetime, str]] = None,
+        page: int = 1,
+        per_page: int = 50,
+    ) -> LogPage:
+        r"""
+        Get one page of log records for a transform, oldest first.
+
+        :param request_id: The transform request ID
+        :param level: Only records of this severity and above (e.g. ``"ERROR"``)
+        :param component: Only records from this component (e.g. ``"science"``)
+        :param since: Only records strictly newer than this time
+        :param page: Page number, starting at 1
+        :param per_page: Records per page (maximum 500)
+        :return: A :class:`LogPage` with the records and pagination information
+        :raises LogsNotSupportedError: if the server does not provide logs
+        """
+        return await self.servicex.get_transform_logs(
+            request_id,
+            level=level,
+            component=component,
+            since=since,
+            page=page,
+            per_page=per_page,
+        )
+
+    get_transform_logs = make_sync(get_transform_logs_async)
+
+    async def get_dataset_logs_async(
+        self,
+        dataset_id: int,
+        level: Optional[Union[LogLevel, str]] = None,
+        component: Optional[str] = None,
+        since: Optional[Union[datetime, str]] = None,
+        page: int = 1,
+        per_page: int = 50,
+    ) -> LogPage:
+        r"""
+        Get one page of the DID finder's log records for a dataset, oldest first.
+        Parameters are the same as for :meth:`get_transform_logs`.
+        """
+        return await self.servicex.get_dataset_logs(
+            dataset_id,
+            level=level,
+            component=component,
+            since=since,
+            page=page,
+            per_page=per_page,
+        )
+
+    get_dataset_logs = make_sync(get_dataset_logs_async)
+
+    async def iter_transform_logs_async(
+        self,
+        request_id: str,
+        level: Optional[Union[LogLevel, str]] = None,
+        component: Optional[str] = None,
+        since: Optional[Union[datetime, str]] = None,
+        per_page: int = 100,
+        limit: Optional[int] = None,
+    ) -> AsyncIterator[LogRecord]:
+        r"""
+        Iterate over every log record of a transform, following pages, oldest first.
+
+        :param limit: Stop after this many records
+        """
+        async for r in _aiter_log_pages(
+            lambda page: self.get_transform_logs_async(
+                request_id, level, component, since, page, per_page
+            ),
+            limit,
+        ):
+            yield r
+
+    async def iter_dataset_logs_async(
+        self,
+        dataset_id: int,
+        level: Optional[Union[LogLevel, str]] = None,
+        component: Optional[str] = None,
+        since: Optional[Union[datetime, str]] = None,
+        per_page: int = 100,
+        limit: Optional[int] = None,
+    ) -> AsyncIterator[LogRecord]:
+        r"""
+        Iterate over every DID finder log record of a dataset, following pages.
+
+        :param limit: Stop after this many records
+        """
+        async for r in _aiter_log_pages(
+            lambda page: self.get_dataset_logs_async(
+                dataset_id, level, component, since, page, per_page
+            ),
+            limit,
+        ):
+            yield r
+
+    def iter_transform_logs(
+        self,
+        request_id: str,
+        level: Optional[Union[LogLevel, str]] = None,
+        component: Optional[str] = None,
+        since: Optional[Union[datetime, str]] = None,
+        per_page: int = 100,
+        limit: Optional[int] = None,
+    ) -> Iterator[LogRecord]:
+        r"""
+        Iterate over every log record of a transform, following pages, oldest first.
+
+        :param limit: Stop after this many records
+        """
+        return _iter_log_pages(
+            lambda page: self.get_transform_logs(
+                request_id, level, component, since, page, per_page
+            ),
+            limit,
+        )
+
+    def iter_dataset_logs(
+        self,
+        dataset_id: int,
+        level: Optional[Union[LogLevel, str]] = None,
+        component: Optional[str] = None,
+        since: Optional[Union[datetime, str]] = None,
+        per_page: int = 100,
+        limit: Optional[int] = None,
+    ) -> Iterator[LogRecord]:
+        r"""
+        Iterate over every DID finder log record of a dataset, following pages.
+
+        :param limit: Stop after this many records
+        """
+        return _iter_log_pages(
+            lambda page: self.get_dataset_logs(
+                dataset_id, level, component, since, page, per_page
+            ),
+            limit,
+        )
 
     def get_datasets(self, did_finder=None, show_deleted=False) -> List[CachedDataset]:
         r"""

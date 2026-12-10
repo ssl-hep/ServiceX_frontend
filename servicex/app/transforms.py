@@ -46,7 +46,17 @@ from servicex.app.cli_options import (
     cache_dir_option,
 )
 from servicex.download_adapter import get_download_adapter
-from servicex.models import Status, ResultFile
+from servicex.app.log_output import (
+    component_opt,
+    json_opt,
+    level_opt,
+    limit_opt,
+    per_page_opt,
+    run_log_command,
+    since_opt,
+)
+from servicex.models import Status, ResultFile, LogLevel
+from servicex.query_core import DONE_STATUS
 from servicex.servicex_client import ServiceXClient
 
 transforms_app = typer.Typer(name="transforms", no_args_is_help=True)
@@ -60,9 +70,6 @@ transform_id_arg = typer.Argument(help="Transform ID")
 local_dir_opt = typer.Option(".", "-d", help="Local dir to download to")
 concurrency_opt = typer.Option(
     20, "--concurrency", help="Number of concurrent downloads"
-)
-log_level_opt = typer.Option(
-    "ERROR", "-l", "--log-level", help="Level of Logs", case_sensitive=False
 )
 time_frame_opt = typer.Option(
     "month", "-f", "--time-frame", help="Time Frame", case_sensitive=False
@@ -231,15 +238,6 @@ class TimeFrame(str, Enum):
     month = ("month",)
 
 
-class LogLevel(str, Enum):
-    r"""
-    Level of the log messages: INFO & ERROR
-    """
-
-    info = "INFO"
-    error = "ERROR"
-
-
 def create_kibana_link_parameters(
     log_url, transform_id=None, log_level: LogLevel = LogLevel.error
 ):
@@ -272,19 +270,69 @@ def create_kibana_link_parameters(
 @transforms_app.command(no_args_is_help=True)
 def logs(
     backend: Optional[str] = backend_cli_option,
+    config_path: Optional[str] = config_file_option,
     transform_id: str = transform_id_arg,
-    log_level: Optional[LogLevel] = log_level_opt,
+    level: LogLevel = level_opt,
+    component: Optional[str] = component_opt,
+    since: Optional[str] = since_opt,
+    limit: Optional[int] = limit_opt,
+    follow: bool = typer.Option(
+        False,
+        "-f",
+        "--follow",
+        help="Keep printing new records until the transform is done",
+    ),
+    poll_interval: float = typer.Option(
+        5.0, "--poll-interval", help="Seconds between polls with --follow", min=0.1
+    ),
+    as_json: bool = json_opt,
+    per_page: int = per_page_opt,
+    kibana: bool = typer.Option(
+        False,
+        "--kibana",
+        help="Instead, print and open the link to the server's Kibana dashboard",
+    ),
 ):
     """
-    Open the URL to the Kibana dashboard of the logs of a tranformer
+    Show the log records of a transform: the app, transformer and science container logs.
     """
-    sx = ServiceXClient(backend=backend)
-    transforms = sx.get_transform_status(transform_id)
-    if transforms and transforms.request_id == transform_id:
+    sx = ServiceXClient(backend=backend, config_path=config_path)
+
+    if kibana:
+        transform = sx.get_transform_status(transform_id)
+        if not transform.log_url:
+            rich.print("This ServiceX server does not provide a Kibana dashboard")
+            raise typer.Exit(1)
         kibana_link = create_kibana_link_parameters(
-            transforms.log_url, transform_id=transform_id, log_level=log_level
+            transform.log_url, transform_id=transform_id, log_level=level
         )
         print(kibana_link)
         webbrowser.open(kibana_link)
-    else:
-        rich.print("Invalid Request ID")
+        return
+
+    def fetch(since, limit):
+        return sx.iter_transform_logs(
+            transform_id,
+            level=level,
+            component=component,
+            since=since,
+            per_page=per_page,
+            limit=limit,
+        )
+
+    def is_done() -> bool:
+        return sx.get_transform_status(transform_id).status in DONE_STATUS
+
+    run_log_command(
+        fetch,
+        title=f"Logs of transform {transform_id}",
+        id_key="request_id",
+        id_value=transform_id,
+        as_json=as_json,
+        since=since,
+        limit=limit,
+        is_done=is_done if follow else None,
+        poll_interval=poll_interval,
+        level=level,
+        component=component,
+    )

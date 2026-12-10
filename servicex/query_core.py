@@ -35,7 +35,9 @@ from asyncio import Task, CancelledError
 import logging
 from typing import List, Optional, Union, Tuple
 from servicex.expandable_progress import ExpandableProgress
+from rich.highlighter import ReprHighlighter
 from rich.logging import RichHandler
+from rich.markup import escape
 
 from servicex.types import DID
 
@@ -53,16 +55,50 @@ from servicex.models import (
     ResultFormat,
     Status,
     TransformedResults,
+    LogLevel,
+    LogRecord,
+)
+from servicex.log_display import (
+    ERROR_RECORDS_SHOWN,
+    format_records_for_error,
+    transform_logs_cli_hint,
+    dataset_logs_cli_hint,
 )
 from servicex.query_cache import QueryCache
 from servicex.servicex_adapter import ServiceXAdapter
 
 from make_it_sync import make_sync
 
+
+def failed_files_url(servicex_url: str, request_id: str) -> str:
+    """Web UI page listing the failed files of a transform"""
+    return (
+        f"{servicex_url.rstrip('/')}/transformation-request/"
+        f"{request_id}/results?status=failure"
+    )
+
+
+# When a transform fails and the log API has no error records for it yet, wait
+# this many seconds, up to this many times, for the records to arrive
+LOG_ARRIVAL_WAIT = 2.0
+LOG_ARRIVAL_RETRIES = 3
+
 DONE_STATUS = (Status.complete, Status.canceled, Status.fatal, Status.bad_dataset)
 ProgressIndicators = Union[Progress, ExpandableProgress]
 logger = logging.getLogger(__name__)
-shell_handler = RichHandler(markup=True)
+
+
+class _LogHighlighter(ReprHighlighter):
+    """
+    Rich's usual highlighting for log messages, except for transform IDs (UUIDs, usually shown in highlighter yellow and hard to read on light background)
+    """
+
+    def highlight(self, text) -> None:
+        super().highlight(text)
+        text.spans = [span for span in text.spans if span.style != "repr.uuid"]
+
+
+shell_handler = RichHandler(markup=True, highlighter=_LogHighlighter())
 logger.addHandler(shell_handler)
 
 
@@ -122,6 +158,8 @@ class Query:
         self._return_qastle = True
 
         self.request_id = None
+        self._failed_files_logs: Optional[List[LogRecord]] = None
+        self._status_listener_running = False
         self.ignore_cache = ignore_cache
         self.fail_if_incomplete = fail_if_incomplete
         self.query_string_generator = query_string_generator
@@ -187,8 +225,6 @@ class Query:
         :return: Transform results object which contains the list of files downloaded
                  or the list of pre-signed urls
         """
-        from servicex.app.transforms import create_kibana_link_parameters
-
         download_files_task = None
         loop = asyncio.get_running_loop()
 
@@ -224,11 +260,7 @@ class Query:
                         f"{self.current_status.files} files failed."
                         f"{'Will not cache.' if self.fail_if_incomplete else ''}"
                     )
-                    failedfiles = (
-                        self.servicex.url
-                        + "/transformation-request/"
-                        + f"/{self.request_id}/results?status=failure"
-                    )
+                    failedfiles = failed_files_url(self.servicex.url, self.request_id)
                     errorstr2 = (
                         "A list of failed files is at [bold red on white]"
                         f"[link={failedfiles}]this link[/link][/bold red on white]"
@@ -238,13 +270,11 @@ class Query:
                     logger.error(
                         f"Transform Request id: {self.current_status.request_id}"
                     )
-                    if self.current_status.log_url is not None:
-                        kibana_link = create_kibana_link_parameters(
-                            self.current_status.log_url, self.current_status.request_id
-                        )
-                        logger.error(
-                            f"More information of '{self.title}' [bold red on white][link={kibana_link}]HERE[/link][/bold red on white]"  # NOQA: E501
-                        )
+                    self._report_logs(
+                        self._failed_files_logs,
+                        transform_logs_cli_hint(self.request_id),
+                        logger.error,
+                    )
                     if self.fail_if_incomplete:
                         self.cache.delete_record_by_request_id(self.request_id)
                         raise ServiceXException(errorstr)
@@ -337,15 +367,20 @@ class Query:
                 self.request_id = await self.servicex.submit_transform(sx_request)
                 self.cache.cache_submitted_transform(sx_request, self.request_id)
 
-            monitor_task = loop.create_task(
-                self.transform_status_listener(
-                    expandable_progress,
-                    transform_progress,
-                    transform_bar_title,
-                    download_progress,
-                    minio_progress_bar_title,
-                )
-            )
+            async def monitor():
+                try:
+                    await self.transform_status_listener(
+                        expandable_progress,
+                        transform_progress,
+                        transform_bar_title,
+                        download_progress,
+                        minio_progress_bar_title,
+                    )
+                finally:
+                    self._status_listener_running = False
+
+            self._status_listener_running = True
+            monitor_task = loop.create_task(monitor())
             monitor_task.add_done_callback(transform_complete)
         else:
             self.request_id = cached_record.request_id
@@ -417,8 +452,6 @@ class Query:
         of status. Once we know the number of files in the dataset, update the progress
         bars.
         """
-        from servicex.app.transforms import create_kibana_link_parameters
-
         # Actual number of files in the dataset. We only know this once the DID
         # finder has completed its work. In the meantime transformers will already
         # start up and begin work on the files we know about
@@ -473,16 +506,18 @@ class Query:
                             "Is this intentional? "
                         )
                         logger.warning(err_str)
-                        if self.current_status.log_url is not None:
-                            kibana_link = create_kibana_link_parameters(
-                                self.current_status.log_url,
-                                self.current_status.request_id,
-                            )
-                            logger.warning(
-                                f"More logfiles of '{self.title}' [bold red on white]"
-                                f"[link={kibana_link}]HERE[/link][/bold red on white]"
-                            )
+                        did_id = self.current_status.did_id
+                        self._report_logs(
+                            await self._fetch_recent_logs(
+                                dataset_id=did_id,
+                                level=LogLevel.warning,
+                                wait_for_records=False,
+                            ),
+                            dataset_logs_cli_hint(did_id, "WARNING"),
+                            logger.warning,
+                        )
                     if self.files_failed:
+                        self._failed_files_logs = await self._fetch_recent_logs()
                         bar = "failure"
                     else:
                         bar = "complete"
@@ -501,13 +536,13 @@ class Query:
                         f"files completed"
                     )
                     err_str = f"Request {titlestr}was canceled"
-                    if self.current_status.log_url is not None:
-                        kibana_link = create_kibana_link_parameters(
-                            self.current_status.log_url, self.current_status.request_id
-                        )
-                        logger.error(
-                            f"{err_str}\nMore logfiles of '{self.title}' [bold red on white][link={kibana_link}]HERE[/link][/bold red on white]"  # NOQA: E501
-                        )
+                    # A cancel is usually asked for by the user and logs no errors,
+                    # so do not wait for error records to arrive
+                    self._report_logs(
+                        await self._fetch_recent_logs(wait_for_records=False),
+                        transform_logs_cli_hint(self.request_id),
+                        logger.error,
+                    )
                     raise ServiceXException(err_str)
                 elif self.current_status.status == Status.bad_dataset:
                     msg_map = {
@@ -532,37 +567,110 @@ class Query:
                             "Further information not available"
                         )
                     else:
+                        lookup_msg = msg_map.get(
+                            dataset_info.lookup_status, dataset_info.lookup_status
+                        )
                         logger.error(
                             f"Request {titlestr}failed due to a dataset problem: "
-                            f"{msg_map[dataset_info.lookup_status]}. "
+                            f"{lookup_msg}. "
                             f"{self.current_status.files_completed}/{self.current_status.files} "
                             f"files completed"
                         )
 
                         err_str = (
                             f"Request {titlestr}failed due to a dataset problem: "
-                            f"{msg_map[dataset_info.lookup_status]}"
+                            f"{lookup_msg}"
                         )
-                    if self.current_status.log_url is not None:
-                        kibana_link = create_kibana_link_parameters(
-                            self.current_status.log_url, self.current_status.request_id
-                        )
-                        logger.error(
-                            f"More logfiles of '{self.title}' [bold red on white][link={kibana_link}]HERE[/link][/bold red on white]"  # NOQA: E501
-                        )
+                    did_id = self.current_status.did_id
+                    self._report_logs(
+                        await self._fetch_recent_logs(
+                            dataset_id=did_id, level=LogLevel.warning
+                        ),
+                        dataset_logs_cli_hint(did_id, "WARNING"),
+                        logger.error,
+                    )
                     raise ServiceXException(err_str)
                 else:
                     err_str = f"Fatal issue in ServiceX server for request {titlestr}"
-                    if self.current_status.log_url is not None:
-                        kibana_link = create_kibana_link_parameters(
-                            self.current_status.log_url, self.current_status.request_id
-                        )
-                        logger.error(
-                            f"{err_str}\nMore logfiles of '{self.title}' [bold red on white][link={kibana_link}]HERE[/link][/bold red on white]"  # NOQA: E501
-                        )
+                    logger.error(err_str)
+                    self._report_logs(
+                        await self._fetch_recent_logs(),
+                        transform_logs_cli_hint(self.request_id),
+                        logger.error,
+                    )
                     raise ServiceXException(err_str)
 
             await asyncio.sleep(self.servicex_polling_interval)
+
+    async def _fetch_recent_logs(
+        self,
+        dataset_id: Optional[int] = None,
+        level: LogLevel = LogLevel.error,
+        n: int = ERROR_RECORDS_SHOWN,
+        wait_for_records: bool = True,
+    ) -> Optional[List[LogRecord]]:
+        """
+        Fetch the ``n`` most recent log records at ``level`` and above for this
+        transform, or for the dataset ``dataset_id`` (the DID finder's records).
+
+        With ``wait_for_records``, give records that have not reached the server
+        yet a few seconds to arrive.
+
+        Returns None if the server does not provide the log API. Never raises: a
+        failure to fetch logs must not hide the error being reported.
+        """
+        try:
+            if not await self.servicex.supports_log_api():
+                return None
+        except Exception as e:
+            logger.debug(f"Unable to check for the ServiceX log API: {e}")
+            return None
+
+        try:
+
+            async def fetch(page: int):
+                if dataset_id is None:
+                    return await self.servicex.get_transform_logs(
+                        self.request_id, level=level, page=page, per_page=n
+                    )
+                return await self.servicex.get_dataset_logs(
+                    dataset_id, level=level, page=page, per_page=n
+                )
+
+            # Log records reach the server a little after the status changes. If
+            # none are there yet, give them a moment to arrive.
+            first = await fetch(1)
+            for _ in range(LOG_ARRIVAL_RETRIES if wait_for_records else 0):
+                if first.logs:
+                    break
+                await asyncio.sleep(LOG_ARRIVAL_WAIT)
+                first = await fetch(1)
+
+            # Records come back oldest first: the most recent are on the last pages
+            if first.pages <= 1:
+                return list(first.logs[-n:])
+            last = await fetch(first.pages)
+            records = list(last.logs)
+            if len(records) < n:
+                records = list((await fetch(first.pages - 1)).logs) + records
+            return records[-n:]
+        except Exception as e:
+            logger.debug(f"Unable to retrieve logs from ServiceX: {e}")
+            return []
+
+    def _report_logs(self, records: Optional[List[LogRecord]], cli_hint: str, log_fn):
+        """
+        Log the given records under an error, then the CLI command that shows the
+        rest
+        """
+        if records is None:
+            return
+        if records:
+            log_fn(
+                f"Most recent log messages from ServiceX for '{escape(str(self.title))}':\n"
+                + format_records_for_error(records)
+            )
+        log_fn(f"See all log messages: [bold]{escape(cli_hint)}[/bold]")
 
     async def retrieve_current_transform_status(self):
         s = await self.servicex.get_transform_status(self.request_id)
@@ -695,12 +803,14 @@ class Query:
 
             # Once the transform is complete and all files are seen we can stop polling.
             # Also, if we are just downloading or signing urls for a previous transform
-            # then we know it is complete as well
+            # then we know it is complete as well. Wait for the status listener to
+            # finish too, so a failure it reports is not lost.
             if cached_record or (
                 self.current_status
                 and (
                     self.current_status.status in DONE_STATUS
                     and self.current_status.files_completed == len(files_seen)
+                    and not self._status_listener_running
                 )
             ):
                 break

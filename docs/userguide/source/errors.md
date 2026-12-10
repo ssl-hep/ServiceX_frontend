@@ -19,27 +19,34 @@ Errors detected before submission raise an exception immediately and nothing is 
 
 ## Errors During Transformation
 
-Sometimes errors occur during the transformation on the backend. These errors occur when the python code cannot check for them, for example, trying to open a container in an xAOD that is not there. These errors are a little tricky to find the full log. Here are the steps to find the log:
+Sometimes errors occur during the transformation on the backend, where the client cannot check for them beforehand. An example is trying to open a container in an xAOD that is not there. When a transform fails, is canceled, completes with failed files or fails with `Bad Dataset`, `deliver()` prints the most recent error messages from the server under the error, followed by the command that shows the rest:
 
-**Step 1:**
-
-```{image} imgs/sever_side_log_1.png
-:alt: Step 1 of finding the server-side transformation log
+```text
+ERROR    Transform "my sample" completed with failures: 3/10 files failed.
+ERROR    Most recent log messages from ServiceX for 'my sample':
+         2026-12-04 12:00:01 ERROR [science] Failed to transform input file root://...
+             Traceback (most recent call last):
+             ...
+             KeyError: 'AnalysisElectrons'
+ERROR    See all log messages: servicex transforms logs 1b5e8b1c-... --level ERROR
 ```
 
+For a `Bad Dataset` failure, the messages come from the DID finder that looked up the dataset, and the command is `servicex datasets logs <dataset_id>`.
 
-**Step 2:**
+The [`servicex transforms logs`](https://tryservicex.org/reference/command_line.html) command can filter by level, component and time, follow a running transform, and print JSON. The same records are available from Python:
 
-```{image} imgs/server_side_log_2.png
-:alt: Step 2 of finding the server-side transformation log
+```python
+from servicex.servicex_client import ServiceXClient
+
+client = ServiceXClient()
+for record in client.iter_transform_logs(request_id, level="ERROR"):
+    print(record.timestamp, record.component, record.message)
+    if record.log_body:
+        print(record.log_body)
+
+page = client.get_dataset_logs(dataset_id, level="WARNING")  # one page, with pagination fields
 ```
-
-
-**Step 3:**
-
-```{image} imgs/server_side_log_3.png
-:alt: Step 3 of finding the server-side transformation log
-```
+Use `client.supports_log_api()` to check whether a server provides logs.
 
 ## Errors After Submission
 
