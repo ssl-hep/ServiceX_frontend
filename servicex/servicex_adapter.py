@@ -29,7 +29,7 @@ import os
 import time
 import datetime
 from rich import get_console
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Union
 from dataclasses import dataclass
 
 from httpx import AsyncClient, Response, Timeout
@@ -49,12 +49,19 @@ from servicex.models import (
     TransformStatus,
     CachedDataset,
     ServiceXInfo,
+    LogLevel,
+    LogPage,
 )
 
 
 class AuthorizationError(Exception):
     pass
 
+
+class LogsNotSupportedError(RuntimeError):
+    pass
+
+MAX_LOGS_PER_PAGE = 500
 
 @dataclass
 class ServiceXFile:
@@ -302,6 +309,126 @@ class ServiceXAdapter:
 
         dataset = CachedDataset(**result)
         return dataset
+
+    async def supports_log_api(self) -> bool:
+        """
+        Does this ServiceX server provide transform and dataset logs through its
+        REST API?
+        """
+        return "log_messages_api" in await self.get_servicex_capabilities()
+
+    async def _get_logs(
+        self,
+        path: str,
+        what: str,
+        level: Optional[Union[LogLevel, str]] = None,
+        component: Optional[str] = None,
+        since: Optional[Union[datetime.datetime, str]] = None,
+        page: int = 1,
+        per_page: int = 50,
+    ) -> LogPage:
+        if not await self.supports_log_api():
+            raise LogsNotSupportedError(
+                f"This ServiceX server ({self.url}) does not provide logs"
+            )
+        if not 1 <= per_page <= MAX_LOGS_PER_PAGE:
+            raise ValueError(
+                f"per_page must be between 1 and {MAX_LOGS_PER_PAGE}, got {per_page}"
+            )
+        if page < 1:
+            raise ValueError(f"page must be 1 or greater, got {page}")
+
+        params: Dict[str, Union[str, int]] = {"page": page, "per_page": per_page}
+        if level is not None:
+            params["level"] = (
+                level.value if isinstance(level, LogLevel) else str(level).upper()
+            )
+        if component is not None:
+            params["component"] = component
+        if since is not None:
+            if isinstance(since, datetime.datetime):
+                if since.tzinfo is None:
+                    since = since.replace(tzinfo=datetime.timezone.utc)
+                params["since"] = since.isoformat()
+            else:
+                params["since"] = since
+
+        headers = await self._get_authorization()
+        retry_options = Retry(total=2, backoff_factor=1)
+        async with AsyncClient(transport=RetryTransport(retry=retry_options)) as client:
+            r = await client.get(
+                url=f"{self.url}{path}", headers=headers, params=params
+            )
+            if r.status_code in (401, 403):
+                raise AuthorizationError(
+                    f"Not authorized to access serviceX at {self.url}"
+                )
+            elif r.status_code == 404:
+                raise ValueError(f"{what} not found")
+            elif r.status_code == 400:
+                msg = await _extract_message(r)
+                raise ValueError(f"Invalid log request for {what}: {msg}")
+            elif r.status_code != 200:
+                msg = await _extract_message(r)
+                raise RuntimeError(
+                    f"Failed to get logs for {what}: {r.status_code} - {msg}"
+                )
+            return LogPage(**r.json())
+
+    async def get_transform_logs(
+        self,
+        request_id: str,
+        level: Optional[Union[LogLevel, str]] = None,
+        component: Optional[str] = None,
+        since: Optional[Union[datetime.datetime, str]] = None,
+        page: int = 1,
+        per_page: int = 50,
+    ) -> LogPage:
+        """
+        Get one page of log records (app, transformer and science container) for a
+        transform, oldest first.
+
+        :param request_id: The transform request ID
+        :param level: Only records of this severity and above
+        :param component: Only records from this component
+        :param since: Only records strictly newer than this time
+        :param page: Page number, starting at 1
+        :param per_page: Records per page (maximum 500)
+        """
+        return await self._get_logs(
+            f"/servicex/transformation/{request_id}/logs",
+            f"Transform {request_id}",
+            level=level,
+            component=component,
+            since=since,
+            page=page,
+            per_page=per_page,
+        )
+
+    async def get_dataset_logs(
+        self,
+        dataset_id: int,
+        level: Optional[Union[LogLevel, str]] = None,
+        component: Optional[str] = None,
+        since: Optional[Union[datetime.datetime, str]] = None,
+        page: int = 1,
+        per_page: int = 50,
+    ) -> LogPage:
+        """
+        Get one page of the DID finder's log records for a dataset, oldest first.
+        These hold the reason for a ``Bad Dataset`` status.
+
+        Parameters are the same as for :meth:`get_transform_logs`.
+        """
+        return await self._get_logs(
+            f"/servicex/datasets/{dataset_id}/logs",
+            f"Dataset {dataset_id}",
+            level=level,
+            component=component,
+            since=since,
+            page=page,
+            per_page=per_page,
+        )
 
     async def delete_dataset(self, dataset_id=None) -> bool:
         headers = await self._get_authorization()
