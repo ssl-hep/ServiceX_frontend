@@ -62,7 +62,19 @@ from make_it_sync import make_sync
 DONE_STATUS = (Status.complete, Status.canceled, Status.fatal, Status.bad_dataset)
 ProgressIndicators = Union[Progress, ExpandableProgress]
 logger = logging.getLogger(__name__)
-shell_handler = RichHandler(markup=True)
+
+
+class _LogHighlighter(ReprHighlighter):
+    """
+    Rich's usual highlighting for log messages, except for transform IDs (UUIDs, usually shown in highlighter yellow and hard to read on light background)
+    """
+
+    def highlight(self, text) -> None:
+        super().highlight(text)
+        text.spans = [span for span in text.spans if span.style != "repr.uuid"]
+
+
+shell_handler = RichHandler(markup=True, highlighter=_LogHighlighter())
 logger.addHandler(shell_handler)
 
 
