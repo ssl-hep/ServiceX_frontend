@@ -32,6 +32,16 @@ import rich
 
 from servicex.app import pipeable_table, is_terminal_output
 from servicex.app.cli_options import backend_cli_option, config_file_option
+from servicex.app.log_output import (
+    component_opt,
+    json_opt,
+    level_opt,
+    limit_opt,
+    per_page_opt,
+    run_log_command,
+    since_opt,
+)
+from servicex.models import LogLevel
 
 import typer
 
@@ -215,3 +225,44 @@ def delete(
             any_missing = True
     if any_missing:
         raise typer.Abort()
+
+
+@datasets_app.command(no_args_is_help=True)
+def logs(
+    backend: Optional[str] = backend_cli_option,
+    config_path: Optional[str] = config_file_option,
+    dataset_id: int = typer.Argument(..., help="The ID of the dataset"),
+    level: LogLevel = level_opt,
+    component: Optional[str] = component_opt,
+    since: Optional[str] = since_opt,
+    limit: Optional[int] = limit_opt,
+    as_json: bool = json_opt,
+    per_page: int = per_page_opt,
+):
+    """
+    Show the DID finder's log records for a dataset. These hold the reason for a
+    'Bad Dataset' status.
+    """
+    sx = ServiceXClient(backend=backend, config_path=config_path)
+
+    def fetch(since, limit):
+        return sx.iter_dataset_logs(
+            dataset_id,
+            level=level,
+            component=component,
+            since=since,
+            per_page=per_page,
+            limit=limit,
+        )
+
+    run_log_command(
+        fetch,
+        title=f"Logs of dataset {dataset_id}",
+        id_key="dataset_id",
+        id_value=dataset_id,
+        as_json=as_json,
+        since=since,
+        limit=limit,
+        level=level,
+        component=component,
+    )

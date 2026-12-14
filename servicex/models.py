@@ -274,3 +274,52 @@ class CachedDataset(BaseModel):
     lookup_status: str
     is_stale: bool
     files: Optional[List[DatasetFile]] = []
+
+
+class LogLevel(str, Enum):
+    r"""
+    Severity of a log record, as understood by the ServiceX log API.
+    Filtering by a level returns records of that severity and above.
+    """
+
+    debug = "DEBUG"
+    info = "INFO"
+    warning = "WARNING"
+    error = "ERROR"
+    critical = "CRITICAL"
+
+
+class LogRecord(BaseModel):
+    """
+    A single log record returned by the ServiceX log API
+    """
+
+    timestamp: datetime
+    level: str
+    level_no: int = 0
+    logger: Optional[str] = None
+    component: Optional[str] = None
+    message: str = ""
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+    @property
+    def log_body(self) -> Optional[str]:
+        """Output of the science container for a hard failure, if any"""
+        body = self.extra.get("log_body") if self.extra else None
+        return str(body) if body is not None else None
+
+
+class LogPage(BaseModel):
+    """
+    One page of log records returned by the ServiceX log API. Records are ordered
+    oldest first.
+    """
+
+    logs: List[LogRecord] = Field(default_factory=list)
+    page: int = 1
+    per_page: int = 50
+    pages: int = 0
+    total: int = 0
+    has_next: bool = False
+    request_id: Optional[str] = None
+    dataset_id: Optional[int] = None

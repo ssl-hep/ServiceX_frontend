@@ -47,6 +47,10 @@ Deletes a transform and its associated result files. Accepts the transform reque
 
 Cancels a running transform. Accepts the transform request ID as an argument.
 
+### logs
+
+Shows the log records of a transform (the app, transformer and science container logs) as a table of time, level, component and message.
+
 ## cache
 
 Commands for working with the query cache maintained by the ServiceX client.
@@ -78,3 +82,7 @@ Returns details about a specific dataset, including the physical file paths for 
 ### delete
 
 Deletes a specific dataset from the cache, forcing a re-query on the next request. Accepts the dataset ID as an argument.
+
+### logs
+
+Shows the DID finder's log records for a dataset. These hold the reason a transform failed with a `Bad Dataset` status, for example the error from Rucio.

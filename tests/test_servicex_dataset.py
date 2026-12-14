@@ -25,6 +25,7 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+import asyncio
 import datetime
 import tempfile
 from typing import List
@@ -44,6 +45,8 @@ from servicex.models import (
     ResultFormat,
     TransformRequest,
     TransformedResults,
+    LogPage,
+    LogRecord,
 )
 from servicex.query_cache import QueryCache
 from servicex.query_core import ServiceXException, Query
@@ -379,10 +382,28 @@ async def test_submit_remote_urls(mocker):
     mock_cache.cache_transform.assert_called_once()
 
 
+@pytest.mark.parametrize("with_log_api", [False, True])
 @pytest.mark.parametrize("use_s3_polling", [False, True])
 @pytest.mark.asyncio
-async def test_submit_partial_success(mocker, use_s3_polling):
+async def test_submit_partial_success(mocker, use_s3_polling, with_log_api):
     servicex = _sx_mock()
+    servicex.url = "https://servicex.org"
+    servicex.supports_log_api = AsyncMock(return_value=with_log_api)
+    servicex.get_transform_logs = AsyncMock(
+        return_value=LogPage(
+            logs=[
+                LogRecord(
+                    timestamp=datetime.datetime.now(datetime.timezone.utc),
+                    level="ERROR",
+                    component="science",
+                    message="Failed to open file2",
+                    extra={"log_body": "OSError: no such file"},
+                )
+            ],
+            pages=1,
+            total=1,
+        )
+    )
     servicex.submit_transform = AsyncMock()
     servicex.submit_transform.return_value = {"request_id": "123-456-789"}
 
@@ -446,6 +467,7 @@ async def test_submit_partial_success(mocker, use_s3_polling):
     )
     datasource.query_string_generator = FuncADLQuery_Uproot().FromTree("nominal")
 
+    mock_logger = mocker.patch("servicex.query_core.logger")
     with ExpandableProgress(display_progress=False) as progress:
         datasource.result_format = ResultFormat.parquet
         result = await datasource.submit_and_download(
@@ -454,6 +476,21 @@ async def test_submit_partial_success(mocker, use_s3_polling):
 
     assert result.file_list == ["file1"]
     mock_cache.cache_transform.assert_not_called()
+
+    errors = "\n".join(str(c.args[0]) for c in mock_logger.error.call_args_list)
+    assert "completed with failures: 1/2 files failed" in errors
+    assert (
+        "https://servicex.org/transformation-request/"
+        f"{datasource.request_id}/results?status=failure" in errors
+    )
+    assert "transformation-request//" not in errors
+    if with_log_api:
+        assert "Failed to open file2" in errors
+        assert "OSError: no such file" in errors
+        assert f"servicex transforms logs {datasource.request_id}" in errors
+    else:
+        servicex.get_transform_logs.assert_not_called()
+        assert "servicex transforms logs" not in errors
 
 
 @pytest.mark.parametrize("use_s3_polling", [False, True])
@@ -1033,3 +1070,66 @@ async def test_submit_chain(mocker, httpserver):
 
     assert result.file_list == ["file1", "file2"]
     mock_cache.cache_transform.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_submit_cancel_slow_log_fetch_still_raises(mocker):
+    """
+    Fetching logs for a failure takes time. The downloads must not finish and
+    return results in the meantime, which would hide the failure.
+    """
+    servicex = _sx_mock()
+    servicex.url = "https://servicex.org"
+    servicex.submit_transform = AsyncMock(return_value={"request_id": "123-456-789"})
+    servicex.get_servicex_capabilities = AsyncMock(return_value=[])
+    servicex.get_transform_status = AsyncMock(
+        side_effect=[transform_status1, transform_status4]
+    )
+    servicex.supports_log_api = AsyncMock(return_value=True)
+
+    async def slow_logs(*args, **kwargs):
+        await asyncio.sleep(0.5)
+        return LogPage(
+            logs=[
+                LogRecord(
+                    timestamp=datetime.datetime.now(datetime.timezone.utc),
+                    level="ERROR",
+                    message="transformer was killed",
+                )
+            ],
+            pages=1,
+            total=1,
+        )
+
+    servicex.get_transform_logs = AsyncMock(side_effect=slow_logs)
+
+    mock_minio = AsyncMock()
+    mock_minio.list_bucket = AsyncMock(return_value=[file1])
+    mock_minio.download_file = AsyncMock(
+        side_effect=lambda a, _, shorten_filename, expected_size: PurePath(a)
+    )
+    mock_cache = mocker.MagicMock(QueryCache)
+    mock_cache.get_transform_by_hash = mocker.MagicMock(return_value=None)
+    mock_cache.cache_path_for_transform = mocker.MagicMock(return_value=PurePath("."))
+    mocker.patch(
+        "servicex.download_adapter.MinioAdapter.for_transform", return_value=mock_minio
+    )
+    datasource = Query(
+        dataset_identifier=FileListDataset("/foo/bar/baz.root"),
+        title="ServiceX Client",
+        codegen="uproot",
+        sx_adapter=servicex,
+        query_cache=mock_cache,
+        config=Configuration(api_endpoints=[]),
+        servicex_polling_interval=0.01,
+        minio_polling_interval=0.01,
+    )
+    datasource.query_string_generator = FuncADLQuery_Uproot().FromTree("nominal")
+    with ExpandableProgress(display_progress=False) as progress:
+        datasource.result_format = ResultFormat.parquet
+        with pytest.raises(ServiceXException, match="was canceled"):
+            await datasource.submit_and_download(
+                signed_urls_only=False, expandable_progress=progress
+            )
+    servicex.get_transform_logs.assert_awaited()
+    mock_cache.cache_transform.assert_not_called()
