@@ -69,12 +69,14 @@ class RucioDatasetIdentifier(DataSetIdentifier):
             returns the same subset of files.
 
         """
-        if ":" not in dataset:
-            # Missing a colon means that no namespace is specified and the request
-            # will fail on the backend
+        if "://" in dataset:
             raise ValueError(
-                f"Specified dataset {dataset} is missing a Rucio namespace. "
-                'Please specify the dataset ID in the form "namespace:dataset".'
+                'Specify the Rucio DID as "namespace:dataset" without the rucio:// prefix.'
+            )
+        namespace, _, name = dataset.partition(":")
+        if not namespace.strip() or not name.strip() or ":" in name:
+            raise ValueError(
+                f'Invalid Rucio DID "{dataset}". Expected "namespace:dataset".'
             )
         super().__init__("rucio", dataset, num_files=num_files)
 
