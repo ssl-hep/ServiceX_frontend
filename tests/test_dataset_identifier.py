@@ -48,6 +48,20 @@ def test_rucio_no_namespace():
         RucioDatasetIdentifier("123-456")
 
 
+@pytest.mark.parametrize(
+    "dataset",
+    ["rucio://scope:name", "Rucio://name", "scope:name:extra", ":name", "scope:"],
+)
+def test_rucio_invalid_did(dataset):
+    with pytest.raises(ValueError, match="namespace:dataset"):
+        RucioDatasetIdentifier(dataset)
+
+
+def test_rucio_container_with_file_limit():
+    did = RucioDatasetIdentifier("user.test:user.test.sample/", num_files=3)
+    assert did.did == "rucio://user.test:user.test.sample/?files=3"
+
+
 def test_file_list():
     did = FileListDataset(["c:/foo.bar"])
     assert did.files == ["c:/foo.bar"]
