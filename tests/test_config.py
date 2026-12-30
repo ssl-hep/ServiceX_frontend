@@ -111,3 +111,36 @@ api_endpoints:
 
     c = Configuration.read()
     assert c.api_endpoints[0].endpoint == "http://localhost:5012"
+
+
+@pytest.mark.parametrize("config_filename", ["servicex.yaml", ".servicex"])
+def test_duplicate_endpoint_names(tmp_path, config_filename):
+    cfg = tmp_path / config_filename
+    cfg.write_text("""
+api_endpoints:
+  - name: testing1
+    endpoint: https://first.example.org
+  - name: testing2
+    endpoint: https://second.example.org
+  - name: testing1
+    endpoint: https://third.example.org
+    token: sample-token
+""")
+
+    with pytest.raises(ValueError, match="Duplicate endpoint name 'testing1'") as error:
+        Configuration.read(config_path=str(cfg))
+    assert "sample-token" not in str(error.value)
+
+
+def test_distinct_endpoint_names_can_share_a_url(tmp_path):
+    cfg = tmp_path / ".servicex"
+    cfg.write_text("""
+api_endpoints:
+  - name: testing1
+    endpoint: https://shared.example.org
+  - name: testing2
+    endpoint: https://shared.example.org
+""")
+
+    config = Configuration.read(config_path=str(cfg))
+    assert list(config.endpoint_dict()) == ["testing1", "testing2"]

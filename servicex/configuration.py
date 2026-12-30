@@ -31,7 +31,7 @@ import tempfile
 from pathlib import Path, PurePath
 from typing import List, Optional, Dict
 
-from pydantic import BaseModel, Field, AliasChoices, model_validator
+from pydantic import BaseModel, Field, AliasChoices, field_validator, model_validator
 
 import yaml
 
@@ -54,6 +54,16 @@ class Configuration(BaseModel):
     # populated by :py:meth:`Configuration.read` and is not part of the input
     # schema.
     config_file: Optional[str] = Field(default=None, exclude=True)
+
+    @field_validator("api_endpoints")
+    @classmethod
+    def validate_endpoint_names(cls, endpoints: List[Endpoint]) -> List[Endpoint]:
+        seen = set()
+        for endpoint in endpoints:
+            if endpoint.name in seen:
+                raise ValueError(f"Duplicate endpoint name {endpoint.name!r}")
+            seen.add(endpoint.name)
+        return endpoints
 
     @model_validator(mode="after")
     def expand_cache_path(self) -> "Configuration":
@@ -83,7 +93,8 @@ class Configuration(BaseModel):
         self.cache_path = p.as_posix()
         return self
 
-    model_config = {"populate_by_name": True}
+    # Endpoint entries may contain tokens. Keep their values out of validation messages.
+    model_config = {"populate_by_name": True, "hide_input_in_errors": True}
 
     def endpoint_dict(self) -> Dict[str, Endpoint]:
         return {endpoint.name: endpoint for endpoint in self.api_endpoints}

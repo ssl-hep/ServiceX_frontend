@@ -139,6 +139,9 @@ The client library will search for this file in the current working directory
 and then start looking in parent directories and your home directory until a file
 is found.
 
+Each entry in ``api_endpoints`` must have a unique ``name``. The client uses this
+name to select a deployment.
+
 The format of this file is as follows:
 
 .. code:: yaml
