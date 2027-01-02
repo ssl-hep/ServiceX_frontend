@@ -476,6 +476,13 @@ Sample:
   - Name: ttH8
     Dataset: !Rucio user.kchoi:user.kchoi.fcnc_tHq_ML.ttH.v113
     Query: !TopCP 'reco="examples/reco.yaml"'
+  - Name: ttH9
+    Dataset: !Rucio user.kchoi:user.kchoi.fcnc_tHq_ML.ttH.v114
+    Query: !EWKit
+      analysis: RadiativeDecays
+      config: examples/reco.yaml
+      max_events: 1000
+      systematics: false
 """)
         f.flush()
         result = _load_ServiceXSpec(path)
@@ -483,6 +490,9 @@ Sample:
         assert type(result.Sample[1].Query).__name__ == "FuncADLQuery_Uproot"
         assert type(result.Sample[2].Query).__name__ == "UprootRawQuery"
         assert type(result.Sample[7].Query).__name__ == "TopCPQuery"
+        assert type(result.Sample[8].Query).__name__ == "EWKitQuery"
+        assert result.Sample[8].Query.max_events == 1000
+        assert result.Sample[8].Query.systematics is False
         assert isinstance(result.Sample[3].dataset_identifier, Rucio)
         assert (
             result.Sample[3].dataset_identifier.did

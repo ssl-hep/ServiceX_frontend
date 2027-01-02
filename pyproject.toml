@@ -111,6 +111,7 @@ FuncADL_CMS = "servicex.func_adl.func_adl_dataset:FuncADLQuery_CMS"
 PythonFunction = "servicex.python_dataset:PythonFunction"
 UprootRaw = "servicex.uproot_raw.uproot_raw:UprootRawQuery"
 TopCP = "servicex.topcp.topcp:TopCPQuery"
+EWKit = "servicex.ewkit.ewkit:EWKitQuery"
 
 [project.entry-points.'servicex.dataset']
 Rucio = "servicex.dataset_identifier:RucioDatasetIdentifier"
