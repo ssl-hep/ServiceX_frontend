@@ -27,7 +27,7 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 from servicex.databinder_models import Sample, General, ServiceXSpec
 from servicex.servicex_client import deliver, ProgressBarFormat
-from .models import ResultDestination
+from .models import ResultDestination, Resources
 import servicex.dataset as dataset
 import servicex.query as query
 import importlib.metadata
@@ -41,6 +41,7 @@ __all__ = [
     "OutputFormat",
     "Delivery",
     "ResultDestination",
+    "Resources",
     "Sample",
     "General",
     "ServiceXSpec",

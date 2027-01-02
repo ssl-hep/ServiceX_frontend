@@ -6,7 +6,7 @@ deployment with the "ewkit" code generator, and a science image with EWKit compi
 
 from pathlib import Path
 
-from servicex import Sample, ServiceXSpec, dataset, deliver, query
+from servicex import Resources, Sample, ServiceXSpec, dataset, deliver, query
 
 EWKIT = Path("EWKit")  # your clone of EWKit
 # Name a fixed tag. Results are cached by request, so if an image is rebuilt under the same
@@ -39,6 +39,8 @@ def make_spec() -> ServiceXSpec:
                     systematics=False,
                     image=IMAGE,
                 ),
+                # For each job. If a job runs out of memory, ask for more
+                Resources=Resources(memory="6GB"),
             )
             for did in samples
         ]

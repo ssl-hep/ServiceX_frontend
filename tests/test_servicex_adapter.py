@@ -38,6 +38,7 @@ from json import JSONDecodeError
 from pytest_asyncio import fixture
 
 from servicex.models import (
+    Resources,
     TransformRequest,
     ResultDestination,
     ResultFormat,
@@ -502,6 +503,37 @@ async def test_submit_includes_client_version(post, servicex):
     await servicex.submit_transform(request)
     _, kwargs = post.call_args
     assert kwargs["json"]["client-version"] == __version__
+
+
+@pytest.mark.asyncio
+@patch("servicex.servicex_adapter.AsyncClient.post")
+async def test_submit_resources(post, servicex):
+    post.return_value = MagicMock()
+    post.return_value.json.return_value = {"request_id": "123-456-789"}
+    post.return_value.status_code = 200
+    request = TransformRequest(
+        did="rucio://foo.bar",
+        selection="(call EventDataset)",
+        codegen="uproot",
+        result_destination=ResultDestination.object_store,
+        result_format=ResultFormat.parquet,
+    )
+    without_resources = request.compute_hash()
+    servicex.get_servicex_capabilities = AsyncMock(return_value=["job_resources"])
+    await servicex.submit_transform(request)
+    assert "resources" not in post.call_args.kwargs["json"]
+
+    request.resources = Resources(cpus=2, memory="6GB")
+    assert request.compute_hash() == without_resources
+    await servicex.submit_transform(request)
+    assert post.call_args.kwargs["json"]["resources"] == {"cpus": 2, "memory": "6GB"}
+
+    # A server that doesn't know the field would ignore it
+    post.reset_mock()
+    servicex.get_servicex_capabilities = AsyncMock(return_value=[])
+    with pytest.raises(ValueError, match="too old to set Resources"):
+        await servicex.submit_transform(request)
+    post.assert_not_called()
 
 
 @pytest.mark.asyncio

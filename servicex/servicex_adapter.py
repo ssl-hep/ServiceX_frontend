@@ -412,6 +412,15 @@ class ServiceXAdapter:
         headers = await self._get_authorization()
         retry_options = Retry(total=3, backoff_factor=30)
 
+        if (
+            transform_request.resources
+            and "job_resources" not in await self.get_servicex_capabilities()
+        ):
+            # It would ignore them
+            raise ValueError(
+                f"ServiceX at {self.url} is too old to set Resources for a request"
+            )
+
         submit_json = transform_request.model_dump(by_alias=True, exclude_none=True)
         submit_json["client-version"] = __version__
 

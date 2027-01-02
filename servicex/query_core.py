@@ -49,6 +49,7 @@ from servicex.download_adapter import (
 )
 from servicex.models import (
     TransformRequest,
+    Resources,
     ResultDestination,
     ResultFormat,
     Status,
@@ -85,6 +86,7 @@ class Query:
         ignore_cache: bool = False,
         query_string_generator: Optional[QueryStringGenerator] = None,
         fail_if_incomplete: bool = True,
+        resources: Optional[Resources] = None,
     ):
         r"""
         This is the main class for constructing transform requests and receiving the
@@ -103,6 +105,7 @@ class Query:
         :param result_format:
         :param ignore_cache:  If true, ignore the cache and always submit a new transform
         :param fail_if_incomplete: If true, raise an exception if we don't have 100% completion
+        :param resources: CPU cores, memory and disk for each transformer job
         """
         self.servicex = sx_adapter
         self.configuration = config
@@ -125,6 +128,7 @@ class Query:
         self.ignore_cache = ignore_cache
         self.fail_if_incomplete = fail_if_incomplete
         self.query_string_generator = query_string_generator
+        self.resources = resources
 
         # Number of seconds in between ServiceX status polls
         self.servicex_polling_interval = servicex_polling_interval
@@ -148,6 +152,7 @@ class Query:
             result_destination=ResultDestination.object_store,  # type: ignore
             result_format=self.result_format,  # type: ignore
             selection=self.generate_selection_string(),
+            resources=self.resources,
         )  # type: ignore
         # Transfer the DID into the transform request
         self.dataset_identifier.populate_transform_request(sx_request)
@@ -333,6 +338,13 @@ class Query:
 
             if self.cache.is_transform_request_submitted(sx_request_hash):
                 self.request_id = self.cache.get_transform_request_id(sx_request_hash)
+                if sx_request.resources:
+                    logger.warning(
+                        f"{self.title}: using request {self.request_id}, which was "
+                        "submitted earlier for the same query and dataset. Resources "
+                        "can't change it: to get them, cancel that request or set "
+                        "IgnoreLocalCache."
+                    )
             else:
                 self.request_id = await self.servicex.submit_transform(sx_request)
                 self.cache.cache_submitted_transform(sx_request, self.request_id)
