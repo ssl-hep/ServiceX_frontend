@@ -1,0 +1,11 @@
+# Replace what is in <>. The config's path is relative to where you run this.
+Sample:
+  - Name: EWKit_RadiativeDecays
+    Dataset: !Rucio <scope>:<name of a DAOD_PHYS dataset>
+    NFiles: 1
+    Query: !EWKit
+      analysis: RadiativeDecays
+      config: EWKit/data/RadiativeDecays/config.yaml
+      max_events: 1000
+      systematics: false
+      image: sslhep/ewkit:<tag>-1

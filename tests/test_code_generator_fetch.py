@@ -8,7 +8,7 @@ from servicex.query_cache import QueryCache
 from servicex.query_core import GenericQueryStringGenerator, Query
 from servicex.servicex_client import ServiceXClient
 from servicex.servicex_adapter import ServiceXAdapter
-from tests.test_servicex_dataset import transform_status1, transform_status3
+from test_servicex_dataset import transform_status1, transform_status3
 
 
 @pytest.mark.asyncio

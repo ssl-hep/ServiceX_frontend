@@ -25,6 +25,7 @@ The [ServiceX Workflows](https://tryservicex.org/workflows/) collection provides
 uproot_raw
 uproot_python
 func_adl
+ewkit
 ```
 
 ```{toctree}
