@@ -41,9 +41,12 @@ from servicex.dataset_identifier import (
     FileListDataset,
 )
 from servicex.query_core import QueryStringGenerator
-from servicex.models import ResultFormat, DocStringBaseModel
+from servicex.models import ResultFormat, DocStringBaseModel, Resources
 
 logger = logging.getLogger(__name__)
+
+# Sample has a field with the class's name
+_Resources = Resources
 
 
 class Sample(DocStringBaseModel):
@@ -85,6 +88,12 @@ class Sample(DocStringBaseModel):
     """
     Code generator name, if applicable. Generally users don't need to specify this. It is
     implied by the query class
+    """
+
+    Resources: Optional[_Resources] = None
+    """
+    CPU cores, memory and disk for each of the sample's transformer jobs. Results are
+    cached without regard to this.
     """
 
     RucioDID: Optional[str] = Field(default=None, deprecated="Use 'Dataset' instead.")

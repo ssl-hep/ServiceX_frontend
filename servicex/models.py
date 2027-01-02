@@ -97,6 +97,22 @@ class Status(str, Enum):
     bad_dataset = "Bad Dataset"
 
 
+class Resources(DocStringBaseModel):
+    r"""
+    What each transformer job asks for. Leave a field out to get the deployment's default.
+    The deployment sets the most you can ask for, and refuses a request that is over it.
+    """
+
+    model_config = {"use_attribute_docstrings": True, "extra": "forbid"}
+
+    cpus: Optional[int] = None
+    """Number of CPU cores"""
+    memory: Optional[str] = None
+    """Memory, such as "2400MB" or "6GB" (1 GB is 1024 MB)"""
+    disk: Optional[str] = None
+    """Disk space, such as "30GB". Only for deployments that run their jobs on HTCondor"""
+
+
 class TransformRequest(DocStringBaseModel):
     r"""
     Transform request sent to ServiceX
@@ -111,6 +127,7 @@ class TransformRequest(DocStringBaseModel):
         serialization_alias="result-destination"
     )
     result_format: ResultFormat = Field(serialization_alias="result-format")
+    resources: Optional[Resources] = None
 
     model_config = {"populate_by_name": True, "use_attribute_docstrings": True}
 

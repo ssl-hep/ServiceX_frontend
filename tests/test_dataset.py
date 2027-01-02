@@ -38,7 +38,7 @@ from servicex.query_core import Query
 from servicex.query_cache import QueryCache
 from servicex.expandable_progress import ExpandableProgress
 from servicex.query_core import ServiceXException
-from servicex.models import CachedDataset
+from servicex.models import CachedDataset, Resources
 
 from pathlib import Path
 from servicex.models import (
@@ -664,11 +664,13 @@ async def test_network_loss(python_dataset, transformed_result):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("resources", [None, Resources(memory="6GB")])
 async def test_submit_and_download_get_request_id_from_previous_submitted_request(
-    python_dataset, completed_status
+    python_dataset, completed_status, caplog, resources
 ):
     with tempfile.TemporaryDirectory() as temp_dir:
         python_dataset.current_status = None
+        python_dataset.resources = resources
         python_dataset.servicex = _sx_mock()
         config = Configuration(cache_path=temp_dir, api_endpoints=[])
         cache = QueryCache(config)
@@ -694,4 +696,6 @@ async def test_submit_and_download_get_request_id_from_previous_submitted_reques
 
         assert result is not None
         assert result.request_id == "b8c508d0-ccf2-4deb-a1f7-65c839eebabf"
+        # The earlier request keeps the resources it was submitted with
+        assert ("cancel that request" in caplog.text) == bool(resources)
         cache.close()

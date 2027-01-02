@@ -32,6 +32,7 @@ from pathlib import Path
 
 from servicex.configuration import Configuration
 from servicex.models import (
+    Resources,
     ResultFormat,
     TransformStatus,
     TransformedResults,
@@ -195,6 +196,7 @@ async def _build_datasets(
             ignore_cache=sample.IgnoreLocalCache,
             query=sample.Query,
             fail_if_incomplete=fail_if_incomplete,
+            resources=sample.Resources,
         )
         logger.debug(f"Query string: {query.generate_selection_string()}")
         query.ignore_cache = sample.IgnoreLocalCache
@@ -470,6 +472,7 @@ class ServiceXClient:
         result_format: ResultFormat = ResultFormat.parquet,
         ignore_cache: bool = False,
         fail_if_incomplete: bool = True,
+        resources: Optional[Resources] = None,
     ) -> Query:
         r"""
         Generate a Query object for a generic codegen specification
@@ -481,6 +484,7 @@ class ServiceXClient:
         :param result_format:  Do you want Paqrquet or Root? This can be set later with
                                the set_result_format method
         :param ignore_cache: Ignore the query cache and always run the query
+        :param resources: CPU cores, memory and disk for each transformer job
         :return: A Query object
 
         """
@@ -517,6 +521,7 @@ class ServiceXClient:
             ignore_cache=ignore_cache,
             query_string_generator=query,
             fail_if_incomplete=fail_if_incomplete,
+            resources=resources,
         )
         return qobj
 

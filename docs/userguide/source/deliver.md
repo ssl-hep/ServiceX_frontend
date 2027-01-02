@@ -125,6 +125,57 @@ Sample:
 
 ::::
 
+### Resources for the Jobs
+
+ServiceX splits each sample's work over several jobs, which all get the CPU, memory and disk that the deployment chose. If a query needs something else, such as more memory, add `Resources` to its sample:
+
+::::{tab-set}
+
+:::{tab-item} Python Dictionary
+
+```python
+{
+    "Name": "Sample1",
+    "Dataset": ...,
+    "Query": ...,
+    "Resources": {"cpus": 1, "memory": "6GB", "disk": "30GB"},
+}
+```
+:::
+
+:::{tab-item} Typed Python Objects
+
+```python
+from servicex import Resources, Sample
+
+Sample(
+    Name="Sample1",
+    Dataset=...,
+    Query=...,
+    Resources=Resources(cpus=1, memory="6GB", disk="30GB"),
+)
+```
+:::
+
+:::{tab-item} YAML File
+
+```yaml
+- Name: Sample1
+  Dataset: ...
+  Query: ...
+  Resources:
+    cpus: 1
+    memory: 6GB
+    disk: 30GB
+```
+:::
+
+::::
+
+The values are for each job. Sizes are in `MB` or `GB`, and at least 1 GB. Leave a field out to keep the deployment's default. Each deployment sets the most you can ask for, or may not let you set a field at all. It then refuses the request with a message that says so. Jobs that ask for more may wait longer for a free machine.
+
+Results are cached without regard to `Resources`. If the same query on the same dataset is still running, ServiceX keeps using that request, with the resources it started with. To get the new ones, cancel it or set `IgnoreLocalCache`.
+
 ## Passing Spec to Deliver
 
 Once the Spec is built, it can be passed to `deliver()` to convert the samples into transformation requests and submit them to the backend. The following examples show how to call `deliver()` for each Spec type.

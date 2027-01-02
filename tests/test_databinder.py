@@ -3,7 +3,7 @@ from pytest_asyncio import fixture
 from unittest.mock import patch
 from pydantic import ValidationError
 
-from servicex import ServiceXSpec, dataset, OutputFormat
+from servicex import Resources, Sample, ServiceXSpec, dataset, OutputFormat
 from servicex.query_core import ServiceXException
 from servicex.servicex_client import ProgressBarFormat, ReturnValueException
 from servicex.dataset import FileList, Rucio
@@ -433,6 +433,43 @@ def test_submit_mapping_failure_signed_urls(network_patches, with_event_loop):
             # should expect an exception to be thrown on access
             for _ in results["sampleA"]:
                 pass
+
+
+@pytest.mark.asyncio
+async def test_resources(tmp_path, network_patches):
+    from servicex.servicex_client import _build_datasets, _load_ServiceXSpec
+
+    (path := tmp_path / "spec.yaml").write_text("""
+Sample:
+  - Name: big
+    Dataset: !FileList ["/path/to/file1.root"]
+    Query: !UprootRaw '[{"treename": "nominal"}]'
+    Resources:
+      memory: 6GB
+  - Name: default
+    Dataset: !FileList ["/path/to/file2.root"]
+    Query: !UprootRaw '[{"treename": "nominal"}]'
+""")
+    spec = _load_ServiceXSpec(path)
+    big, default = await _build_datasets(
+        spec, "tests/example_config.yaml", "localhost", True, str(tmp_path)
+    )
+    assert big.transform_request.resources == Resources(memory="6GB")
+    assert default.transform_request.resources is None
+
+    sample_hash = spec.Sample[0].hash
+    spec.Sample[0].Resources = None
+    assert spec.Sample[0].hash == sample_hash
+
+
+def test_resources_refuses_unknown_fields():
+    with pytest.raises(ValidationError, match="gpus"):
+        Sample(
+            Name="a",
+            Dataset=dataset.FileList(["a.root"]),
+            Query="a",
+            Resources={"gpus": 1},
+        )
 
 
 def test_yaml(tmp_path):
